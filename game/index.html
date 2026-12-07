@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Tide Lamp — a point and click night</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #05080d; overflow: hidden; }
+  body { display: grid; place-items: center; font-family: ui-serif, Georgia, "Times New Roman", serif; }
+  canvas { display: block; width: min(100vw, 177.78vh); height: min(56.25vw, 100vh); image-rendering: auto; cursor: default; }
+  #fallback { position: absolute; inset: 0; display: none; place-items: center; color: #cfd8e3; font-size: 16px; }
+</style>
+</head>
+<body>
+<canvas id="stage" width="1280" height="720" aria-label="The Tide Lamp, a point and click game"></canvas>
+<div id="fallback">The Tide Lamp needs a browser with canvas.</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

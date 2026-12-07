@@ -1,0 +1,8 @@
+{
+  "name": "the-tide-lamp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A point and click night on the harbour pier.",
+  "license": "MIT"
+}
