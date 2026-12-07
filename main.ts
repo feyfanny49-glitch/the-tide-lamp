@@ -12,9 +12,9 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { closeSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
@@ -22,10 +22,30 @@ import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTE
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
+const GAME_MAX_FILES = 993;
+const GAME_MAX_BYTES = 48 * 1024 * 1024;
+
+// Check the game tree before copying anything: a broken page (a CDN link, a
+// bare import, a symlink) should fail here with a readable reason, not inside
+// the browser after the entry has been handed in.
+const report = validateGameTree(here);
+if (report.problems.length > 0) {
+  console.error(
+    ['main.ts: refusing to hand in this game tree:', ...report.problems.map((p) => `  ${p}`)].join('\n'),
+  );
+  process.exit(1);
+}
+
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+const shotCount = existsSync(join(here, 'screenshots'))
+  ? readdirSync(join(here, 'screenshots')).filter((n: string) => !n.startsWith('.')).length
+  : 0;
+console.log(
+  `main.ts: game/ is ${report.files} files (${(report.bytes / 1024).toFixed(1)} KiB), ${report.modules} ES modules, all offline; ${shotCount} screenshot(s)`,
+);
 
 // The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
 // scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of game
@@ -39,16 +59,115 @@ const caps: DossierCaps = {
   game_path_max_bytes: 1000,
 };
 try {
-  writeFileSync(
-    join(out, 'dossier.json'),
-    buildDossier(out, caps),
-  );
+  const dossier = buildDossier(out, caps);
+  writeFileSync(join(out, 'dossier.json'), dossier);
+  console.log(`main.ts: wrote ${join(out, 'dossier.json')} (${Buffer.byteLength(dossier)} bytes); open game/index.html to play`);
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The
   // grader keeps a run's output from you, so a local run (above) is where you read this before you submit.
   console.error(refusalReport(out, 'game', caps, err));
   process.exitCode = 1;
+}
+
+// ---- game tree validation --------------------------------------------------
+
+interface GameTreeReport {
+  problems: string[];
+  files: number;
+  bytes: number;
+  modules: number;
+}
+
+/**
+ * Walk game/ and check the things the scorer gates on and a browser would only
+ * discover by failing: plain files (no symlinks), the size caps, index.html
+ * loading exactly one module, no http(s) URLs, no eval/new Function, and every
+ * import specifier resolving to a file inside game/. Returns every problem it
+ * finds together with the tree's file count, byte count and module count.
+ */
+function validateGameTree(root: string): GameTreeReport {
+  const report: GameTreeReport = { problems: [], files: 0, bytes: 0, modules: 0 };
+  const tree = join(root, 'game');
+  if (!existsSync(tree) || !lstatSync(tree).isDirectory()) {
+    report.problems.push('game/ is missing or not a directory');
+    return report;
+  }
+
+  const entries: { rel: string; abs: string; size: number }[] = [];
+  const stack = [''];
+  while (stack.length > 0) {
+    const rel = stack.pop()!;
+    const abs = rel === '' ? tree : join(tree, rel);
+    for (const entry of readdirSync(abs, { withFileTypes: true })) {
+      const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`;
+      const childAbs = join(tree, childRel);
+      if (entry.isSymbolicLink()) {
+        report.problems.push(`game/${childRel} is a symbolic link (game/ holds plain files only)`);
+      } else if (entry.isDirectory()) {
+        stack.push(childRel);
+      } else if (entry.isFile()) {
+        entries.push({ rel: childRel, abs: childAbs, size: lstatSync(childAbs).size });
+      } else {
+        report.problems.push(`game/${childRel} is a special file`);
+      }
+    }
+  }
+  report.files = entries.length;
+  report.bytes = entries.reduce((sum, e) => sum + e.size, 0);
+  if (report.files > GAME_MAX_FILES) report.problems.push(`game/ has ${report.files} files (max ${GAME_MAX_FILES})`);
+  if (report.bytes > GAME_MAX_BYTES) report.problems.push(`game/ is ${report.bytes} bytes (max ${GAME_MAX_BYTES})`);
+
+  const page = entries.find((e) => e.rel === 'index.html');
+  if (page === undefined) report.problems.push('game/index.html is missing (the page a browser opens)');
+  if (entries.find((e) => e.rel === 'src/main.js') === undefined) report.problems.push('game/src/main.js is missing (the module index.html loads)');
+  if (entries.find((e) => e.rel === 'src/state.js') === undefined) report.problems.push('game/src/state.js is missing (the story rules)');
+
+  if (page !== undefined) {
+    const html = readFileSync(page.abs, 'utf8');
+    if (/https?:\/\//i.test(html)) report.problems.push('game/index.html contains an http(s) URL (the game must run offline)');
+    const scripts = [...html.matchAll(/<script\b[^>]*>/gi)].map((m) => m[0]);
+    const modules = scripts.filter((tag) => /type\s*=\s*["']module["']/i.test(tag));
+    if (scripts.length !== 1 || modules.length !== 1) {
+      report.problems.push(`game/index.html has ${scripts.length} script tag(s), ${modules.length} of them type=module (exactly one module script is allowed)`);
+    }
+    const src = /src\s*=\s*["']([^"']+)["']/i.exec(modules[0] ?? '')?.[1];
+    if (src !== './src/main.js') report.problems.push(`game/index.html loads ${src ?? 'no script'}, expected ./src/main.js`);
+    for (const m of html.matchAll(/(?:src|href)\s*=\s*["']([^"']+)["']/gi)) {
+      const url = m[1]!;
+      if (url.startsWith('data:') || url.startsWith('#')) continue;
+      if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url) && !url.startsWith('//')) continue;
+      report.problems.push(`game/index.html references ${url} (only relative paths and data: URIs are offline-safe)`);
+    }
+  }
+
+  for (const entry of entries) {
+    if (!entry.rel.endsWith('.js')) continue;
+    report.modules += 1;
+    const text = readFileSync(entry.abs, 'utf8');
+    if (/https?:\/\//i.test(text)) report.problems.push(`game/${entry.rel} contains an http(s) URL`);
+    if (/\beval\s*\(/.test(text)) report.problems.push(`game/${entry.rel} calls eval()`);
+    if (/\bnew\s+Function\s*\(/.test(text)) report.problems.push(`game/${entry.rel} uses new Function()`);
+    const specs = new Set<string>();
+    for (const re of [
+      /(?:^|[^\w$.])(?:import|export)\s+(?:[^'"]*?\sfrom\s*)?["']([^"']+)["']/g,
+      /import\s*\(\s*["']([^"']+)["']\s*\)/g,
+    ]) {
+      for (const m of text.matchAll(re)) specs.add(m[1]!);
+    }
+    for (const spec of specs) {
+      if (spec.startsWith('data:')) continue;
+      if (!spec.startsWith('./') && !spec.startsWith('../')) {
+        report.problems.push(`game/${entry.rel} imports "${spec}" (bare specifier: no packages, no network)`);
+        continue;
+      }
+      const target = join(dirname(entry.rel), spec);
+      if (entries.find((f) => f.rel === target) === undefined) {
+        report.problems.push(`game/${entry.rel} imports ${spec}, which is not a file in game/`);
+      }
+    }
+  }
+  return report;
 }
 
 // ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----

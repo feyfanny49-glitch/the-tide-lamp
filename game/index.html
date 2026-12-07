@@ -1,19 +1,51 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The Tide Lamp — a point and click night</title>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>The Tide Lamp</title>
 <style>
-  html, body { margin: 0; padding: 0; height: 100%; background: #05080d; overflow: hidden; }
-  body { display: grid; place-items: center; font-family: ui-serif, Georgia, "Times New Roman", serif; }
-  canvas { display: block; width: min(100vw, 177.78vh); height: min(56.25vw, 100vh); image-rendering: auto; cursor: default; }
-  #fallback { position: absolute; inset: 0; display: none; place-items: center; color: #cfd8e3; font-size: 16px; }
+  :root { color-scheme: dark; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: #04070d;
+    overflow: hidden;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: Georgia, "Times New Roman", serif;
+    color: #efe4cc;
+  }
+  #stage {
+    display: block;
+    width: min(100vw, calc(100vh * 16 / 9));
+    height: auto;
+    aspect-ratio: 16 / 9;
+    background: #04070d;
+    box-shadow: 0 0 90px rgba(0, 0, 0, 0.8);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    outline: none;
+  }
+  noscript {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 20px;
+    color: #e6bd76;
+  }
 </style>
 </head>
 <body>
-<canvas id="stage" width="1280" height="720" aria-label="The Tide Lamp, a point and click game"></canvas>
-<div id="fallback">The Tide Lamp needs a browser with canvas.</div>
+<canvas id="stage" width="1280" height="720" aria-label="The Tide Lamp: a point-and-click night on a harbour pier"></canvas>
+<noscript>The Tide Lamp needs JavaScript enabled.</noscript>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

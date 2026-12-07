@@ -1,156 +1,181 @@
-// The whole game state, the inventory rules, and the lines that answer a click.
+// The game state and every rule that changes it. No DOM, no canvas, no timing:
+// the same sequence of actions always produces the same state, which is what
+// makes the story testable under node and the screenshot poses reproducible.
 
-import { LAYOUT, HOTSPOTS } from './config.js';
-import { maroLine } from './dialogue.js';
+import { INVENTORY_SLOTS } from './config.js';
+import {
+  MARO,
+  WREN,
+  bucketBefore,
+  bucketEmpty,
+  bucketFind,
+  lampLit,
+  lampNoWick,
+  maroAfterLight,
+  maroAfterTrade,
+  maroGreeting,
+  maroKeyHint,
+  maroTrade,
+  opening,
+} from './dialogue.js';
 
-export const WORLD = {
-  PHASE_INTRO: 'intro',
-  PHASE_PLAY: 'play',
-  PHASE_END: 'ending'
+export const PHASE = {
+  TITLE: 'title',
+  PLAY: 'play',
+  ENDING: 'ending',
 };
 
-export function createState() {
+export const MARO_STAGE = {
+  UNAWARE: 0, // has not told Wren about the gull yet
+  TOLD: 1, // Wren knows the key is in the bucket
+  TRADED: 2, // Wren has the wick
+};
+
+export function createState(seed = 1) {
   return {
-    phase: WORLD.PHASE_INTRO,
-    time: 0,
-    seed: 1,
-    wren: {
-      x: LAYOUT.wrenStart.x,
-      y: LAYOUT.wrenStart.y,
-      targetX: LAYOUT.wrenStart.x,
-      walking: false,
-      facing: 1,
-      step: 0
-    },
-    inventory: { key: false, wick: false, lamp: false },
-    held: null,
+    seed,
+    phase: PHASE.TITLE,
+    maroStage: MARO_STAGE.UNAWARE,
+    hasKey: false,
+    hasWick: false,
+    hasOil: true, // Wren came prepared with a flask, only the wick is missing
     lampLit: false,
-    toldAboutGull: false,
-    maroGreeted: false,
-    bucketDug: false,
-    maroLine: null,
-    hover: null,
-    log: [],
-    flash: 0,
-    pendingWalk: null,
-    endTimer: 0
+    line: null,
+    lastAction: null,
+    actions: 0,
   };
 }
 
-export function hasWick(state) {
-  return state.inventory.wick === true;
+/** Leave the title card and start playing; a no-op once the night has begun. */
+export function beginGame(state) {
+  if (state.phase !== PHASE.TITLE) return state;
+  state.phase = PHASE.PLAY;
+  state.line = opening();
+  state.lastAction = 'begin';
+  return state;
 }
 
-export function hasKey(state) {
-  return state.inventory.key === true;
+/** R: back to the title card with a clean satchel, same seed. */
+export function restartGame(state) {
+  return createState(state.seed);
 }
 
-function say(state, speaker, text) {
-  state.line = { speaker, text, at: state.time };
-  state.log.push(text);
-  if (state.log.length > 6) state.log.shift();
+/** The item ids carried, in slot order. */
+export function inventoryItems(state) {
+  const owned = { key: state.hasKey, wick: state.hasWick, oil: state.hasOil };
+  return INVENTORY_SLOTS.filter((slot) => owned[slot.id]).map((slot) => slot.id);
 }
 
-export function sayNarration(state, text) {
-  say(state, 'Wren', text);
-}
-
-export function walkTo(state, hotspotId, then) {
-  const spot = HOTSPOTS.find((h) => h.id === hotspotId);
-  if (!spot) return;
-  state.wren.targetX = spot.walkTo;
-  state.wren.walking = true;
-  state.pendingWalk = { hotspotId, then };
-}
-
-export function begin(state) {
-  state.phase = WORLD.PHASE_PLAY;
-  say(state, 'Narration', 'The lamp is out, and the tide boat waits beyond the mole.');
-}
-
-// Click on one of the three usable places.
-export function useHotspot(state, hotspotId) {
-  if (state.phase !== WORLD.PHASE_PLAY) return;
-  const spot = HOTSPOTS.find((h) => h.id === hotspotId);
-  if (!spot) return;
-  // Wren walks over first; the answer lands when he gets there.
-  walkTo(state, hotspotId, () => resolveHotspot(state, hotspotId));
-}
-
-export function resolveHotspot(state, hotspotId) {
-  if (hotspotId === 'maro') return talkToMaro(state);
-  if (hotspotId === 'bucket') return digBucket(state);
-  if (hotspotId === 'lamp') return tryLamp(state);
+function say(state, line, changed, ok = true) {
+  state.line = line;
+  if (changed) state.actions += 1;
+  return { ok, changed, line };
 }
 
 export function talkToMaro(state) {
-  const line = maroLine(state);
-  state.maroGreeted = true;
-  if (hasKey(state) && !hasWick(state)) {
-    state.inventory.wick = true;
-    state.flash = 1;
-    say(state, 'Maro', 'That is my key, all right. A bargain is a bargain — here is the spare wick. Mind it stays dry.');
-    return;
+  if (state.phase === PHASE.ENDING) {
+    return say(state, maroAfterLight(), false);
   }
-  say(state, 'Maro', line);
-  if (!state.toldAboutGull && !hasKey(state)) state.toldAboutGull = true;
+  if (state.maroStage === MARO_STAGE.UNAWARE) {
+    state.maroStage = MARO_STAGE.TOLD;
+    return say(state, maroGreeting(), true);
+  }
+  if (state.maroStage === MARO_STAGE.TOLD && !state.hasKey) {
+    return say(state, maroKeyHint(), false);
+  }
+  if (state.maroStage === MARO_STAGE.TOLD && state.hasKey) {
+    state.maroStage = MARO_STAGE.TRADED;
+    state.hasWick = true;
+    return say(state, maroTrade(), true);
+  }
+  return say(state, maroAfterTrade(), false);
 }
 
-export function digBucket(state) {
-  if (state.bucketDug || hasKey(state)) {
-    say(state, 'Wren', 'Nothing left in there but fish heads and rain.');
-    return;
+export function searchBucket(state) {
+  if (state.maroStage === MARO_STAGE.UNAWARE) {
+    return say(state, bucketBefore(), false, false);
   }
-  if (!state.toldAboutGull) {
-    say(state, 'Wren', 'Something glints under the fish heads. Best ask Maro first.');
-    return;
+  if (!state.hasKey) {
+    state.hasKey = true;
+    return say(state, bucketFind(), true);
   }
-  state.bucketDug = true;
-  state.inventory.key = true;
-  state.flash = 1;
-  say(state, 'Wren', 'A brass key, cold as the harbour. Maro will want to see this.');
+  return say(state, bucketEmpty(), false);
 }
 
-export function tryLamp(state) {
+export function lightLamp(state) {
   if (state.lampLit) {
-    say(state, 'Wren', 'The lamp is lit. The tide boat can find its way in now.');
-    return;
+    return say(state, lampLit(), false);
   }
-  if (!hasWick(state)) {
-    say(state, 'Wren', 'The lamp is dry. It needs a wick.');
-    return;
+  if (!state.hasWick) {
+    return say(state, lampNoWick(), false, false);
   }
+  state.hasWick = false; // the wick goes into the lamp
   state.lampLit = true;
-  state.phase = WORLD.PHASE_END;
-  state.flash = 1.6;
-  state.endTimer = 0;
-  say(state, 'Narration', 'The wick catches. Light runs out over the water, and the tide turns toward it.');
+  state.phase = PHASE.ENDING;
+  return say(state, lampLit(), true);
 }
 
-export function selectItem(state, itemId) {
-  state.held = state.held === itemId ? null : itemId;
-}
+const ACTIONS = {
+  maro: talkToMaro,
+  bucket: searchBucket,
+  lamp: lightLamp,
+};
 
-export function tick(state, dt) {
-  state.time += dt;
-  const wren = state.wren;
-  const dx = wren.targetX - wren.x;
-  if (Math.abs(dx) > 1.5) {
-    const speed = 150 * dt;
-    wren.x += Math.sign(dx) * Math.min(Math.abs(dx), speed);
-    wren.facing = Math.sign(dx) || wren.facing;
-    wren.walking = true;
-    wren.step += dt * 9;
-  } else {
-    wren.x = wren.targetX;
-    wren.walking = false;
-    wren.step = 0;
-    if (state.pendingWalk) {
-      const pending = state.pendingWalk;
-      state.pendingWalk = null;
-      if (pending.then) pending.then();
-    }
+/** Click a place: on the title card the first click just begins the night. */
+export function act(state, spot) {
+  if (state.phase === PHASE.TITLE) {
+    beginGame(state);
+    return { ok: true, changed: true, line: state.line, began: true };
   }
-  if (state.flash > 0) state.flash = Math.max(0, state.flash - dt * 0.9);
-  if (state.phase === WORLD.PHASE_END) state.endTimer += dt;
+  const run = ACTIONS[spot];
+  if (!run) {
+    return { ok: false, changed: false, line: { speaker: WREN, text: 'Nothing there but rain.' } };
+  }
+  state.lastAction = spot;
+  return run(state);
+}
+
+/** Whether acting on a place would move the story forward (used for hover hints). */
+export function canProgress(state, spot) {
+  if (state.phase === PHASE.TITLE) return true;
+  if (spot === 'maro') {
+    return state.phase !== PHASE.ENDING && state.maroStage < MARO_STAGE.TRADED;
+  }
+  if (spot === 'bucket') {
+    return state.maroStage >= MARO_STAGE.TOLD && !state.hasKey;
+  }
+  if (spot === 'lamp') {
+    return !state.lampLit && state.hasWick;
+  }
+  return false;
+}
+
+/**
+ * The deterministic pose behind ?shot=start|play|end. Poses set the state
+ * directly rather than replaying clicks, so a screenshot never depends on
+ * timing or on the animation loop having run.
+ */
+export function createShotState(shot, seed = 1) {
+  const state = createState(seed);
+  if (shot === 'start') return state;
+  if (shot === 'play') {
+    state.phase = PHASE.PLAY;
+    state.maroStage = MARO_STAGE.TRADED;
+    state.hasKey = true;
+    state.hasWick = true;
+    state.line = maroAfterTrade();
+    state.lastAction = 'maro';
+    return state;
+  }
+  if (shot === 'end') {
+    state.phase = PHASE.ENDING;
+    state.maroStage = MARO_STAGE.TRADED;
+    state.hasKey = true;
+    state.hasWick = false;
+    state.lampLit = true;
+    state.line = { speaker: MARO, text: maroAfterLight().text };
+    state.lastAction = 'lamp';
+    return state;
+  }
+  return state;
 }
